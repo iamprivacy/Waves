@@ -22,6 +22,16 @@ A bullet that closes a reported issue names it in full and links to it:
 package managers), where a bare number is neither a link nor obviously an
 issue. A test enforces it.
 
+## 🗂️ v0.2.13 (2026-11-30)
+
+### 🔧 Changed
+
+- 📦 Waves now uses a newer version of certifi (2026.11.20), which updates the certificates it trusts for secure connections.
+
+### 🐛 Fixed
+
+- 🪻 Canceling a Lavender download now brings the Download button back right away.
+
 ## 🗂️ v0.2.12 (2026-11-29)
 
 ### 🐛 Fixed
