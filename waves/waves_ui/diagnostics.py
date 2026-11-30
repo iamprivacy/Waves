@@ -794,6 +794,16 @@ def set_verbose(on: bool) -> None:
     _verbose = on
     if _disk_handler is not None:
         _disk_handler.setLevel(logging.DEBUG if on else logging.WARNING)
+    # Verbose also has Qt name the graphics adapter it draws on (it lists every
+    # adapter and the one it picks when the window first draws): the hardware
+    # line cannot say which one is used when a virtual display driver is listed
+    # before the real card (issue #69). Qt prints that list only on the first
+    # draw, so verbose must be on at launch for it to appear. Debug level only:
+    # the bare category rule would also mute its warnings once verbose is off.
+    with contextlib.suppress(Exception):
+        from PySide6.QtCore import QLoggingCategory
+
+        QLoggingCategory.setFilterRules(f"qt.rhi.general.debug={'true' if on else 'false'}")
     if on:
         logger.warning("[init] verbose diagnostics ON (session=%s, v%s)", SESSION_ID, _app_version())
         _watchdog.start(_crash_file)
@@ -1022,6 +1032,12 @@ def _read_tail(path: Path, max_bytes: int) -> str:
         return ""
 
 
+# The lines in which Qt names a graphics adapter (verbose turns them on, see
+# set_verbose): Direct3D, Vulkan, OpenGL and Metal spellings. Hidden with the
+# rest of the hardware when the user asks.
+_ADAPTER_LINE = re.compile(r"Adapter \d+: '|Physical device \d+: '|OpenGL VENDOR: |Metal device: ")
+
+
 def export_bundle(redact_content: bool = False, hide_hardware: bool = False) -> str:
     """Build one redacted, shareable diagnostic file; returns its path ("" on
     failure). Every line is re-scrubbed on the way out (the final pass), and
@@ -1070,6 +1086,8 @@ def export_bundle(redact_content: bool = False, hide_hardware: bool = False) -> 
             for title, body in sections:
                 out.write(f"\n======== {title} ========\n")
                 for line in body.splitlines():
+                    if hide_hardware and _ADAPTER_LINE.search(line):
+                        continue
                     out.write(scrub(line, redact_content=redact_content) + "\n")
     except OSError:
         logger.exception("diagnostic export failed")

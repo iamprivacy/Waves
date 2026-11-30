@@ -1636,7 +1636,8 @@ class ReleasesMixin:
         """(worker) Judge every follow the library anchors for releases by
         other same-name artists on its profile (see waves.release_ties) and
         put each changed verdict on record. Costs no request: the store's
-        rows and the library's titles and UPCs. ``{shared, changed}``: how
+        rows, what MusicBrainz already listed for each follow, and the
+        library's titles and UPCs. ``{shared, changed}``: how
         many profiles are judged shared, and whether any release changed
         sides (the feed reads again)."""
         out = {"shared": 0, "changed": False}
@@ -1646,7 +1647,7 @@ class ReleasesMixin:
                 break
             key, library = self._releases_anchor_library(cache, f["name"], folds)
             upcs = upcs_of(key) if callable(upcs_of) else set()
-            v = release_ties.judge(f["id"], f["name"], f["rows"], library, upcs)
+            v = release_ties.judge(f["id"], f["name"], f["rows"], library, upcs, mb_ids=f["mb"], was_shared=f["shared"])
             out["shared"] += v.shared
             if v.sig == f["sig"]:
                 continue

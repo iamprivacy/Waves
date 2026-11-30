@@ -4554,6 +4554,11 @@ def _record_in_library(bridge, path: str) -> bool:
         return False
 
 
+# An ownership answer this fresh is never evicted (see _evict_own_cache_locked):
+# far longer than a card takes to re-ask after the announce batch. A module
+# constant so the tests' partial bridges need not carry it.
+_OWN_EVICT_GRACE_S = 60.0
+
 # Guards the lazy build of the one MusicBrainz service (the library lookup
 # can ask for it from a worker thread).
 _MB_SERVICE_LOCK = threading.Lock()
@@ -5576,6 +5581,14 @@ class WavesBridge(LibraryMixin, FlacCheckMixin, ReleasesMixin, QObject):
         self._own_announce_timer.setInterval(self._OWN_ANNOUNCE_MS)
         self._own_announce_timer.timeout.connect(self._own_announce_flush)
         self._ownAnnounceArm.connect(self._own_announce_arm)
+        # Members learned from a collection job's track events, per collection,
+        # waiting for one write and one collectionMembershipChanged (see
+        # _learn_member). GUI thread only, so no lock.
+        self._members_learned: dict[str, list[str]] = {}
+        self._members_timer = QtCore.QTimer(self)
+        self._members_timer.setSingleShot(True)
+        self._members_timer.setInterval(self._MEMBERS_FLUSH_MS)
+        self._members_timer.timeout.connect(self._flush_learned_members)
         self._own_pool = QtCore.QThreadPool()
         self._own_pool.setMaxThreadCount(2)
         diagnostics.register_pool("ownership", self._own_pool)
@@ -11133,11 +11146,7 @@ class WavesBridge(LibraryMixin, FlacCheckMixin, ReleasesMixin, QObject):
             # outcome. Free (no extra fetch): the id is already in ev.
             sig = getattr(self, "_job_signals", {}).get(qid)
             if sig is not None and getattr(sig, "_collection", False):
-                try:
-                    self._ownership.record_members_add(sig._media_id, [ev["id"]])
-                    self.collectionMembershipChanged.emit(sig._media_id)
-                except Exception:
-                    logger.debug("Could not record collection membership", exc_info=True)
+                self._learn_member(str(sig._media_id), str(ev["id"]))
         else:
             row["status"] = ev["status"]
             if ev.get("expected") and not row.get("expected"):
@@ -11230,6 +11239,40 @@ class WavesBridge(LibraryMixin, FlacCheckMixin, ReleasesMixin, QObject):
             if qid in getattr(self, "_history_settled", ()) and item and item.get("status") in _HISTORY_SETTLED:
                 self._history_settle(qid, late=True)
         self.queueTrackState.emit(qid, dict(row))
+
+    # How long members learned from a collection job's track events collect
+    # before one write and one collectionMembershipChanged carry them all.
+    _MEMBERS_FLUSH_MS = 250
+
+    def _learn_member(self, cid: str, tid: str) -> None:
+        """GUI thread: queue one learned member for the next flush. A big
+        playlist that is mostly on disk already reports thousands of skipped
+        tracks within seconds of starting, and doing the write and the signal
+        per track was one sqlite commit on the GUI thread plus a
+        whole-collection rollup in every card listening, per track: for a
+        3700-track playlist with 3580 already downloaded the window stopped
+        answering for the rest of the download (issue #69). Now it is one write off the GUI thread and one
+        signal per collection per flush."""
+        self._members_learned.setdefault(cid, []).append(tid)
+        if not self._members_timer.isActive():
+            self._members_timer.start()
+
+    @Slot()
+    def _flush_learned_members(self) -> None:
+        learned, self._members_learned = self._members_learned, {}
+        for cid, ids in learned.items():
+            self._own_pool.start(Worker(lambda cid=cid, ids=ids: self._record_learned_members(cid, ids)))
+
+    def _record_learned_members(self, cid: str, ids: list[str]) -> None:
+        """Ownership pool: write one flush's members, then tell QML (the
+        signal crosses back to the GUI thread queued, as ownershipChanged
+        does from _record_ownership)."""
+        try:
+            self._ownership.record_members_add(cid, ids)
+        except Exception:
+            logger.debug("Could not record collection membership", exc_info=True)
+            return
+        self.collectionMembershipChanged.emit(cid)
 
     def _record_ownership(self, ev: dict) -> None:
         """Record a freshly downloaded track into the ownership store: the actual
@@ -11337,6 +11380,7 @@ class WavesBridge(LibraryMixin, FlacCheckMixin, ReleasesMixin, QObject):
                 "atmos_only": bool(quality.get("atmos_only")),
             }
             with self._own_lock:
+                self._own_cache.pop(str(ev.get("id")), None)  # re-insert: the cache is ordered by answer time
                 self._own_cache[str(ev.get("id"))] = (time.monotonic(), rec)
                 self._evict_own_cache_locked()
             self.ownershipChanged.emit(str(ev.get("id")))
@@ -11405,9 +11449,20 @@ class WavesBridge(LibraryMixin, FlacCheckMixin, ReleasesMixin, QObject):
             self.ownershipChangedBatch.emit("," + ",".join(ids) + ",")
 
     def _evict_own_cache_locked(self) -> None:
-        """Bound _own_cache; caller holds _own_lock."""
+        """Bound _own_cache; caller holds _own_lock. Oldest answer first (every
+        write re-inserts, so insertion order is answer order), but never one
+        given in the last _OWN_EVICT_GRACE_S: those are what the cards on screen
+        were just told. With more member ids on screen than the cap, evicting
+        them made those ids cold again, their refresh announced again, and the
+        cards re-asked in a loop that kept both ownership threads busy for as
+        long as the page stayed open (issue #69). Past the cap the cache may
+        grow by the live working set; it shrinks back once those answers age."""
+        cutoff = time.monotonic() - _OWN_EVICT_GRACE_S
         while len(self._own_cache) > self._OWN_CACHE_MAX:
-            del self._own_cache[next(iter(self._own_cache))]
+            oldest = next(iter(self._own_cache))
+            if self._own_cache[oldest][0] > cutoff:
+                break
+            del self._own_cache[oldest]
 
     def _ownership_roots(self) -> list[str]:
         """The only folders an ownership answer may come from: the download
@@ -11558,7 +11613,7 @@ class WavesBridge(LibraryMixin, FlacCheckMixin, ReleasesMixin, QObject):
             logger.debug("Ownership refresh failed", exc_info=True)
             rec = None
         with self._own_lock:
-            prev = self._own_cache.get(tid)
+            prev = self._own_cache.pop(tid, None)
             self._own_cache[tid] = (time.monotonic(), rec)
             self._evict_own_cache_locked()
             self._own_pending.discard(tid)
@@ -11585,7 +11640,7 @@ class WavesBridge(LibraryMixin, FlacCheckMixin, ReleasesMixin, QObject):
             now = time.monotonic()
             for tid in tids:
                 rec = recs.get(tid)
-                prev = self._own_cache.get(tid)
+                prev = self._own_cache.pop(tid, None)
                 self._own_cache[tid] = (now, rec)
                 self._own_pending.discard(tid)
                 if prev is None or prev[1] != rec:
@@ -18845,7 +18900,11 @@ class WavesBridge(LibraryMixin, FlacCheckMixin, ReleasesMixin, QObject):
         # "database is closed" tracebacks right before os._exit. Deliberately
         # no clear(): a queued ownership write is a real record of a finished
         # track and must land. The pool holds at most quick sqlite/stat work,
-        # so the bound is a formality.
+        # so the bound is a formality. Collection members still waiting for
+        # their flush are queued first, so they land with the rest.
+        with contextlib.suppress(Exception):
+            self._members_timer.stop()
+            self._flush_learned_members()
         self._own_pool.waitForDone(2000)
         try:
             self._ownership.close()
