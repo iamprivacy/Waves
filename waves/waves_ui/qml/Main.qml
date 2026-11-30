@@ -11491,19 +11491,30 @@ ApplicationWindow {
             enabled: db.ownedCheck || db.collectionIds !== null || db.collectionCheck
             // Empty id = broadcast (the quality setting changed).
             function onOwnershipChanged(tid) {
+                // A collection's rollup reads every member, so tracks landing
+                // one after another in a big playlist coalesce into one re-ask.
                 if (db.collectionIds !== null) {
-                    if (tid === "" || db.collectionIds.indexOf(tid) !== -1) db.refreshOwned()
+                    if (tid === "" || db.collectionIds.indexOf(tid) !== -1) dbOwnCoalesce.restart()
                 } else if (db.collectionCheck) {
-                    if (tid === "" || (db._ownIds && db._ownIds.indexOf(tid) !== -1)) db.refreshOwned()
+                    if (tid === "" || (db._ownIds && db._ownIds.indexOf(tid) !== -1)) dbOwnCoalesce.restart()
                 } else if (tid === db.mediaId || tid === "") {
                     db.refreshOwned()
                 }
             }
             function onOwnershipChangedBatch(batch) { if (root.ownBatchHits(batch, db._ownKeys)) db.refreshOwned() }
             function onCollectionMembershipChanged(cid) {
-                if (db.collectionCheck && cid === db.mediaId) db.refreshOwned()
+                if (db.collectionCheck && cid === db.mediaId) dbOwnCoalesce.restart()
             }
         }
+        // restart(), not start(): a steady stream of landings waits for a gap,
+        // and the cap below keeps a long download's button from never updating.
+        Timer {
+            id: dbOwnCoalesce
+            interval: 250
+            onRunningChanged: if (running && !dbOwnCap.running) dbOwnCap.start()
+            onTriggered: { dbOwnCap.stop(); db.refreshOwned() }
+        }
+        Timer { id: dbOwnCap; interval: 1500; onTriggered: { dbOwnCoalesce.stop(); db.refreshOwned() } }
         readonly property real pct: root.dlPct(mediaId)
         readonly property string liveSt: root.dlSt(mediaId)
         readonly property string st: liveSt !== "" ? liveSt : ((owned || libPresent) ? "done" : "")
