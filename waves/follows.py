@@ -2195,18 +2195,30 @@ class FollowStore:
         """Every follow the library anchors, and every one judged shared
         before (so a follow the library no longer anchors is judged again and
         its releases come back), with what the shared-profile judge reads:
-        ``{id, name, sig, rows}``, ``rows`` its own releases on record
-        (videos and featured rows left out) as ``{id, title, copyright, upc,
-        artists}``."""
+        ``{id, name, sig, shared, mb, rows}``. ``rows`` is its own releases
+        on record (videos and featured rows left out) as ``{id, title,
+        copyright, upc, tracks, artists}``, ``mb`` the ids of those
+        MusicBrainz lists for its artist (in any edition), and ``shared``
+        whether it stands judged shared."""
         with self._lock:
             follows = self._conn.execute(
-                "SELECT artist_id, name, shared_sig FROM followed WHERE anchor_state = ? OR shared = 1"
-                " ORDER BY name COLLATE NOCASE, artist_id",
+                "SELECT artist_id, name, shared_sig, shared, shared_json FROM followed"
+                " WHERE anchor_state = ? OR shared = 1 ORDER BY name COLLATE NOCASE, artist_id",
                 (ANCHOR_ANCHORED,),
             ).fetchall()
+            # Matched again against the releases as they stand (a release that
+            # came out after the check has no stored match yet), keeping the
+            # match the check stored, as _missing_marks does.
+            listed: dict[str, set[str]] = {}
+            checked = {str(r[0]) for r in self._conn.execute("SELECT DISTINCT artist_id FROM mb_releases")}
+            for aid in {str(f[0]) for f in follows} & checked:
+                groups = self._mb_rows_of(aid)
+                again = musicbrainz.match_groups(groups, self._career_of(aid))
+                listed[aid] = {str(g["release_id"]) for g in [*groups, *again] if g["release_id"]}
             rows: dict[str, list[dict]] = {}
-            for aid, rid, title, copy, upc, artists in self._conn.execute(
-                "SELECT artist_id, release_id, title, copyright, upc, artists_json FROM releases"
+            mb: dict[str, set[str]] = {}
+            for aid, rid, title, copy, upc, tracks, artists, siblings in self._conn.execute(
+                "SELECT artist_id, release_id, title, copyright, upc, tracks, artists_json, sibling_json FROM releases"
                 " WHERE rtype != ? AND release_id NOT LIKE ?",
                 (VIDEO_RTYPE, GUEST_PREFIX + "%"),
             ):
@@ -2220,12 +2232,24 @@ class FollowStore:
                         "title": title or "",
                         "copyright": copy or "",
                         "upc": upc or "",
+                        "tracks": int(tracks or 0),
                         "artists": credited if isinstance(credited, list) else [],
                     }
                 )
+                if {str(rid), *_head_list(siblings)} & listed.get(str(aid), set()):
+                    mb.setdefault(str(aid), set()).add(str(rid))
         return [
-            {"id": str(aid), "name": name or "", "sig": sig or "", "rows": rows.get(str(aid), [])}
-            for aid, name, sig in follows
+            {
+                "id": str(aid),
+                "name": name or "",
+                "sig": sig or "",
+                # A verdict from before the name-line rule is judged afresh,
+                # not held at the lower bar a standing one gets.
+                "shared": bool(int(shared or 0)) and '"name_line"' in (shared_json or ""),
+                "mb": mb.get(str(aid), set()),
+                "rows": rows.get(str(aid), []),
+            }
+            for aid, name, sig, shared, shared_json in follows
         ]
 
     def set_apart(self, artist_id: str, ties: Ties | None, apart_ids: Iterable[str], sig: str) -> bool:

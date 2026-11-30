@@ -126,8 +126,15 @@ def library_albums(name: str, library: dict) -> tuple[dict[str, str], dict[str, 
         k = title_key(str(t))
         if k and k not in albums:
             songs.setdefault(k, str(t))
-    weak = frozenset(k for k in albums if k in _GENERIC_TITLES or name_key(albums[k]) == wanted)
+    weak = frozenset(k for k in albums if weak_title(albums[k], name, wanted))
     return albums, songs, weak
+
+
+def weak_title(title: str, name: str, wanted: str | None = None) -> bool:
+    """Whether a title proves little about whose release it is: a generic
+    one ("Live", "Greatest Hits") or the artist's own name. ``wanted`` is
+    ``name_key(name)`` when the caller already has it."""
+    return title_key(title) in _GENERIC_TITLES or name_key(title) == (name_key(name) if wanted is None else wanted)
 
 
 def weigh(name: str, library: dict, candidates: list[dict]) -> list[dict]:
