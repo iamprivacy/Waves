@@ -22,6 +22,17 @@ A bullet that closes a reported issue names it in full and links to it:
 package managers), where a bare number is neither a link nor obviously an
 issue. A test enforces it.
 
+## 🗂️ v0.2.12 (2026-11-29)
+
+### 🐛 Fixed
+
+- 🧊 Waves no longer stops responding when you start downloading a very large playlist ([issue #69](https://github.com/iamprivacy/Waves/issues/69)).
+- 🌀 Waves should no longer keep your processor busy while a page shows a big library or a long playlist ([issue #69](https://github.com/iamprivacy/Waves/issues/69)).
+- 👥 Releases by a different artist with the same name are caught more reliably.
+- 🏷️ Real releases are no longer set apart for an artist who changed labels when your library holds only a few of their albums.
+- 🎤 An artist's guest appearances on other artists' releases are no longer set apart.
+- 🆕 New releases an artist puts out on their own are no longer set apart.
+
 ## 🗂️ v0.2.11 (2026-11-27)
 
 ### ✨ Added
