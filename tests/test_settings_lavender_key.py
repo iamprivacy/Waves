@@ -281,9 +281,10 @@ def _run_scenario() -> int:
     QTest.mouseClick(
         root, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, QPoint(int(center.x()), int(center.y()))
     )
-    settle(400)
+    # About a second after DOWNLOAD: the x must not wait out the bar's 1.2 s hold.
+    settle(300)
     if bar.isVisible() or not get_btn.isVisible() or q("settingsPage.lavGet") != "":
-        failures.append("the bar's red x did not cancel the download and bring the button back")
+        failures.append("the bar's red x did not cancel the download and bring the button back at once")
     lget.fetch = fetch_refused
     q("settingsPage.getLavender()")
     settle(800)
