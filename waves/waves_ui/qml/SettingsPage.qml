@@ -5403,7 +5403,8 @@ Item {
                                                                 MouseArea {
                                                                     id: lavCancelArea; objectName: "lavenderCancel"
                                                                     anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                                                    onClicked: waves.cancelLavenderGet()
+                                                                    // The user's own x skips the bar's hold: the button comes back at once.
+                                                                    onClicked: { page.lavGetAt = 0; waves.cancelLavenderGet() }
                                                                 }
                                                             }
                                                         }
