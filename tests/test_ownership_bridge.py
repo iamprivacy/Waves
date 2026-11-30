@@ -49,6 +49,19 @@ class _SyncPool:
         worker.run()
 
 
+class _Timer:
+    """A single-shot QTimer stand-in: start() arms it, the test fires it."""
+
+    def __init__(self):
+        self.active = False
+
+    def isActive(self):
+        return self.active
+
+    def start(self):
+        self.active = True
+
+
 class _BridgeStub:
     """Bare stand-in for WavesBridge carrying only what the ownership sink and
     query touch, with the real bridge methods bound on and a real store."""
@@ -61,6 +74,8 @@ class _BridgeStub:
         self.ownershipChangedBatch = _Signal()
         self._ownAnnounceArm = _Signal()
         self.collectionMembershipChanged = _Signal()
+        self._members_learned: dict = {}
+        self._members_timer = _Timer()
         self._ownership = OwnershipStore(str(tmp_path / "ownership.sqlite3"))
         self._own_cache: dict = {}
         self._own_pending: set = set()
@@ -115,6 +130,9 @@ class _BridgeStub:
             "_quality_override_key",
             "_ask_atmos_for",
             "collectionMemberIds",
+            "_learn_member",
+            "_flush_learned_members",
+            "_record_learned_members",
             # The quality menu's IN LIBRARY mark (issue #36).
             "ownedTierOf",
         ):
@@ -125,6 +143,11 @@ class _BridgeStub:
         inline refresh, second call serves the refreshed cache."""
         self.ownershipOf(tid)
         return self.ownershipOf(tid)
+
+    def flush_members(self):
+        """Fire the learned-members timer (its pool runs inline here)."""
+        self._members_timer.active = False
+        self._flush_learned_members()
 
     def expire(self, tid):
         """Age the cache entry past the TTL so the next query re-checks disk."""
@@ -630,8 +653,26 @@ def test_collection_job_learns_membership_from_track_events(tmp_path):
     stub._job_signals[1] = SimpleNamespace(_media_id="album1", _collection=True)
     stub._track_lifecycle(1, {"id": "10", "status": "pending"})
     stub._track_lifecycle(1, {"id": "11", "status": "pending"})
+    stub.flush_members()
     assert sorted(stub.collectionMemberIds("album1")) == ["10", "11"]
-    assert stub.collectionMembershipChanged.emits == ["album1", "album1"]
+    assert stub.collectionMembershipChanged.emits == ["album1"]
+
+
+def test_a_big_job_start_learns_its_members_in_one_write_and_one_signal(tmp_path):
+    # Issue #69: a 3700-track playlist with 3580 tracks already on disk
+    # reported those skips within seconds of starting. Per track, the GUI
+    # thread used to commit a write and every card of that playlist rolled up
+    # all its members again; the window stopped answering for the rest of the
+    # download.
+    stub = _BridgeStub(tmp_path)
+    stub._job_signals[1] = SimpleNamespace(_media_id="pl", _collection=True)
+    for i in range(3580):
+        stub._track_lifecycle(1, {"id": str(i), "status": "skipped"})
+    assert stub.collectionMembershipChanged.emits == []
+    assert stub.collectionMemberIds("pl") is None, "written on the GUI thread before the flush"
+    stub.flush_members()
+    assert stub.collectionMembershipChanged.emits == ["pl"]
+    assert len(stub.collectionMemberIds("pl")) == 3580
 
 
 def test_membership_is_learned_regardless_of_track_outcome(tmp_path):
@@ -641,6 +682,7 @@ def test_membership_is_learned_regardless_of_track_outcome(tmp_path):
     stub = _BridgeStub(tmp_path)
     stub._job_signals[1] = SimpleNamespace(_media_id="album1", _collection=True)
     stub._track_lifecycle(1, {"id": "10", "status": "failed"})
+    stub.flush_members()
     assert stub.collectionMemberIds("album1") == ["10"]
 
 
@@ -648,6 +690,7 @@ def test_non_collection_job_does_not_record_membership(tmp_path):
     stub = _BridgeStub(tmp_path)
     stub._job_signals[1] = SimpleNamespace(_media_id="track10", _collection=False)
     stub._track_lifecycle(1, {"id": "10", "status": "pending"})
+    stub.flush_members()
     assert stub.collectionMemberIds("track10") is None
 
 
@@ -659,6 +702,8 @@ def test_membership_recorded_once_per_track_not_per_event(tmp_path):
     stub._job_signals[1] = SimpleNamespace(_media_id="album1", _collection=True)
     stub._track_lifecycle(1, {"id": "10", "status": "pending"})
     stub._track_lifecycle(1, {"id": "10", "status": "done"})
+    stub.flush_members()
+    assert stub._ownership.members_of("album1") == ["10"]
     assert stub.collectionMembershipChanged.emits == ["album1"]
 
 
@@ -702,6 +747,50 @@ def test_a_flush_with_nothing_queued_emits_nothing(tmp_path):
     stub = _BridgeStub(tmp_path)
     stub._own_announce_flush()
     assert stub.ownershipChangedBatch.emits == []
+
+
+def _rollup_cards(stub, cards, rounds=12):
+    """Drive collection cards the way QML does: each card rolls up its members,
+    the announce batch flushes, and every card with a member in the batch asks
+    again. Returns how many rounds still announced something."""
+    for name in ("_rollup_scan", "_own_claim_cold", "_own_refresh_many"):
+        setattr(stub, name, getattr(WavesBridge, name).__get__(stub, _BridgeStub))
+    dirty = list(cards)
+    busy = 0
+    for _ in range(rounds):
+        for ids in dirty:
+            stub._rollup_scan(ids)
+        before = len(stub.ownershipChangedBatch.emits)
+        stub._own_announce_flush()
+        if len(stub.ownershipChangedBatch.emits) == before:
+            return busy
+        busy += 1
+        batch = stub.ownershipChangedBatch.emits[-1]
+        dirty = [ids for ids in cards if any(f",{t}," in batch for t in ids)]
+    return busy
+
+
+def test_cards_showing_more_tracks_than_the_cache_cap_settle(tmp_path):
+    # Issue #69: a big library (a 3700-track playlist, a long Releases page)
+    # put more member ids on screen than the cache holds. Every refresh evicted
+    # answers another card had just been given, the evicted ids read as cold
+    # again, their refresh announced again, and the cards re-asked forever:
+    # two ownership threads busy for as long as the page stayed open.
+    stub = _BridgeStub(tmp_path)
+    stub._OWN_CACHE_MAX = 100
+    cards = [[f"c{c}t{i}" for i in range(50)] for c in range(3)]
+    assert _rollup_cards(stub, cards) <= 2
+
+
+def test_answers_nobody_has_asked_for_in_a_while_are_still_evicted(tmp_path):
+    stub = _BridgeStub(tmp_path)
+    stub._OWN_CACHE_MAX = 10
+    for i in range(30):
+        stub.own(f"t{i}")
+    for tid in list(stub._own_cache):
+        stub._own_cache[tid] = (-1e9, stub._own_cache[tid][1])  # long unasked
+    stub.own("fresh")
+    assert len(stub._own_cache) <= 10 and "fresh" in stub._own_cache
 
 
 def test_a_recorded_download_still_announces_its_id_directly(tmp_path):

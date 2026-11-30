@@ -18,7 +18,7 @@ def _store(tmp_path):
     return FollowStore(str(tmp_path / "releases.sqlite3"))
 
 
-def _rel(rid, title, copy="2020 Home Label", date="2026-10-01"):
+def _rel(rid, title, copy="2020 Home Label", date="2026-10-01", tracks=1, upc="0123"):
     return {
         "id": rid,
         "title": title,
@@ -31,7 +31,8 @@ def _rel(rid, title, copy="2020 Home Label", date="2026-10-01"):
         "year": date[:4],
         "rtype": "album",
         "copyright": copy,
-        "upc": "0123",
+        "upc": upc,
+        "tracks": tracks,
     }
 
 
@@ -191,3 +192,96 @@ def test_a_release_set_apart_is_no_follows_own_for_a_featured_download(tmp_path)
     assert s.release_kind("b") == "album"
     s.set_apart("1", TIES, ["b"], "sig")
     assert s.release_kind("b") == "" and s.release_kind("a") == "album"
+
+
+def test_the_judge_reads_track_counts_musicbrainz_matches_and_the_standing_verdict(tmp_path):
+    s = _store(tmp_path)
+    s.follow("1", "Band", "")
+    s.record_check(
+        "1",
+        [
+            {**_rel("a", "Home", tracks=9), "sibling_ids": ["a", "a-hires"]},
+            _rel("b", "Stranger", copy="2024 Far Label"),
+            _rel("c", "Third"),
+        ],
+    )
+    s.anchor_note("1", f.ANCHOR_ANCHORED, "x")
+    [row] = s.ties_inputs()
+    assert row["mb"] == set() and row["shared"] is False
+    assert {r["id"]: r["tracks"] for r in row["rows"]} == {"a": 9, "b": 1, "c": 1}
+    groups = [
+        # Matched to another edition of "a", to "c" itself, and to nothing.
+        {"rgid": "g1", "title": "Home", "date": "2026", "rtype": "album", "release_id": "a-hires"},
+        {"rgid": "g2", "title": "Third", "date": "2026", "rtype": "album", "release_id": "c"},
+        {"rgid": "g3", "title": "Lost", "date": "2001", "rtype": "album", "release_id": ""},
+    ]
+    s.record_mb("1", "mbid", groups)
+    [row] = s.ties_inputs()
+    assert row["mb"] == {"a", "c"}
+    s.set_apart("1", Ties("1", copies=frozenset({"home label"}), name_line="band"), ["b"], "sig")
+    [row] = s.ties_inputs()
+    assert row["shared"] is True
+
+
+def test_a_verdict_from_before_the_name_line_rule_is_not_a_standing_one(tmp_path):
+    s = _seeded(tmp_path)
+    s.anchor_note("1", f.ANCHOR_ANCHORED, "x")
+    s.set_apart("1", TIES, ["b"], "sig")
+    old = '{"profile_id": "1", "albums": ["home"], "upcs": [], "copies": ["home label"], "credits": []}'
+    with sqlite3.connect(str(tmp_path / "releases.sqlite3")) as raw:
+        raw.execute("UPDATE followed SET shared_json = ? WHERE artist_id = '1'", (old,))
+    [row] = s.ties_inputs()
+    assert s.is_shared("1") and row["shared"] is False
+
+
+def test_a_namesakes_release_signed_with_the_shared_name_is_set_apart_on_arrival(tmp_path):
+    s = _store(tmp_path)
+    s.follow("1", "Band", "")
+    first = [_rel("a", "Home", copy="2012 Band", upc="859700000001", tracks=6)]
+    s.record_check("1", first)
+    ties = Ties(
+        "1",
+        albums=frozenset({"home"}),
+        copies=frozenset({"band"}),
+        name_line="band",
+        families=frozenset({"8597"}),
+        styles=frozenset({True}),
+    )
+    s.set_apart("1", ties, [], "sig")
+    fresh = s.record_check(
+        "1",
+        [
+            *first,
+            _rel("own", "Own Single", copy="2026 Band", upc="199900000002", date="2026-11-01"),
+            _rel("other", "Namesake Single", copy="Band", upc="711200000003", date="2026-11-02"),
+        ],
+    )
+    assert [r["id"] for r in fresh] == ["own"]
+    assert s.apart_ids("1") == {"other"}
+    assert {r["id"] for r in s.feed()} == {"a", "own"}
+
+
+def test_a_release_musicbrainz_vouches_for_is_not_set_apart_by_the_next_check(tmp_path):
+    s = _seeded(tmp_path)
+    s.set_apart("1", Ties("1", copies=frozenset({"home label"}), name_line="band", vouched=frozenset({"b"})), [], "sig")
+    s.record_check("1", [_rel("a", "Home"), _rel("b", "Stranger", copy="2024 Far Label")])
+    assert s.apart_ids("1") == set() and {r["id"] for r in s.feed()} == {"a", "b"}
+
+
+def test_a_release_out_after_the_musicbrainz_check_is_matched_again_for_the_judge(tmp_path):
+    s = _store(tmp_path)
+    s.follow("1", "Band", "")
+    s.record_check("1", [_rel("a", "Home", tracks=9)])
+    s.anchor_note("1", f.ANCHOR_ANCHORED, "x")
+    s.record_mb(
+        "1",
+        "mbid",
+        [
+            {"rgid": "g1", "title": "Home", "date": "2026", "rtype": "album", "release_id": "a"},
+            # Listed by MusicBrainz before TIDAL had it: no match stored.
+            {"rgid": "g2", "title": "New Song", "date": "2026", "rtype": "single", "release_id": ""},
+        ],
+    )
+    s.record_check("1", [_rel("a", "Home", tracks=9), _rel("n", "New Song", date="2026-11-01")])
+    [row] = s.ties_inputs()
+    assert row["mb"] == {"a", "n"}

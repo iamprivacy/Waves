@@ -191,6 +191,27 @@ def test_the_export_lists_hardware_unless_the_user_hid_it(tmp_path, monkeypatch)
     assert re.search(r"^hardware: hidden by the user$", hidden, re.M)
 
 
+def test_hidden_hardware_also_drops_the_graphics_adapter_lines(tmp_path, monkeypatch):
+    """Verbose has Qt name each adapter in the app log; the hardware switch hides those too."""
+    from waves.waves_ui.diagnostics import LOG_FILENAME
+
+    monkeypatch.setattr(diagnostics, "_log_dir", tmp_path)
+    monkeypatch.setattr(diagnostics, "hardware_line", lambda: "hardware: gpu=Test GPU")
+    (tmp_path / LOG_FILENAME).write_text(
+        "10:00:00.000  DEBUG waves.qt QD3D11 Adapter 0: 'Test Virtual Display' (vendor 0x1 device 0x2 flags 0x0)\n"
+        "10:00:00.001  DEBUG waves.qt Physical device 0: 'Test Card' 1.3.0 (api 1.3.0 vendor 0x1 device 0x2 type 2)\n"
+        "10:00:00.002  INFO  waves.perf [gfx] api Direct3D11\n",
+        encoding="utf-8",
+    )
+
+    shown = Path(diagnostics.export_bundle()).read_text(encoding="utf-8")
+    assert "Test Virtual Display" in shown and "Test Card" in shown
+
+    hidden = Path(diagnostics.export_bundle(hide_hardware=True)).read_text(encoding="utf-8")
+    assert "Test Virtual Display" not in hidden and "Test Card" not in hidden
+    assert "[gfx] api Direct3D11" in hidden
+
+
 def test_the_perf_line_counts_slow_frames_but_not_idle_pauses(monkeypatch, caplog):
     """Over 50ms inside continuous drawing is slow (the 30fps water video leaves 33-45ms gaps); a pause over 0.5s is the window idle."""
     clock = iter([100.0, 100.016, 100.056, 100.116, 102.116, 102.132])

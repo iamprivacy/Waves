@@ -421,6 +421,75 @@ def test_the_judging_pass_sets_apart_other_artists_on_a_shared_profile(s):
     assert "n2" in s._releases.apart_ids("500")
 
 
+def test_the_judging_pass_sets_apart_a_namesake_who_signs_with_the_shared_name(s):
+    """A self-released band and another artist of its name both sign "Band":
+    the library's albums say how the band signs and distributes."""
+    s._library_index = SimpleNamespace(
+        cache=_Cache(titles={"band": {"albums": ["First Record", "Second Record"], "tracks": []}})
+    )
+    s._releases.follow("500", "Band", "")
+
+    def row(rid, title, copy, upc, tracks=1, date="2026-10-01"):
+        return {**_rel_row(rid, title, copy, date=date), "upc": upc, "tracks": tracks}
+
+    own = [
+        row("p1", "First Record", "2015 Home Label", "859700000001", tracks=9),
+        row("p2", "Second Record", "2012 Band", "859700000002", tracks=6),
+        row("t1", "Own Single", "2022 Band", "859700000003"),
+    ]
+    theirs = [row(f"x{i}", f"Namesake {i}", "Band", f"88819300000{i}") for i in range(4)]
+    s._releases.record_check("500", [*own, *theirs])
+    _run(s)
+    assert s._releases.is_shared("500")
+    assert s._releases.apart_ids("500") == {r["id"] for r in theirs}
+    assert {r["id"] for r in s._releases.feed()} >= {"p1", "p2", "t1"}
+    # Their next one is set apart on arrival, the band's own is news.
+    more = [
+        row("n1", "Own Next", "2027 Band", "199900000009", date="2026-11-01"),
+        row("n2", "Namesake Next", "Band", "711200000009", date="2026-11-02"),
+    ]
+    fresh = s._releases.record_check("500", [*own, *theirs, *more])
+    assert [r["id"] for r in fresh] == ["n1"]
+    assert "n2" in s._releases.apart_ids("500")
+    # The band puts out a run of singles: under the share it takes to become
+    # shared, the standing verdict holds and theirs stay apart.
+    run = [row(f"s{i}", f"Own Run {i}", "2027 Home Label", f"8597000001{i:02d}") for i in range(9)]
+    s._releases.record_check("500", [*own, *theirs, *more, *run])
+    s._rel_anchor_stamp = None
+    _run(s)
+    assert s._releases.is_shared("500")
+    assert s._releases.apart_ids("500") == {"x0", "x1", "x2", "x3", "n2"}
+    # A few more and the profile drops under the share it keeps: it clears.
+    run += [row(f"s{i}", f"Own Run {i}", "2027 Home Label", f"8597000001{i:02d}") for i in range(9, 12)]
+    s._releases.record_check("500", [*own, *theirs, *more, *run])
+    s._rel_anchor_stamp = None
+    _run(s)
+    assert not s._releases.is_shared("500")
+
+
+def test_what_musicbrainz_lists_for_the_artist_is_not_set_apart(s):
+    s._library_index = SimpleNamespace(
+        cache=_Cache(titles={"band": {"albums": ["First Record", "Second Record"], "tracks": []}})
+    )
+    s._releases.follow("500", "Band", "")
+    rows = [
+        _rel_row("p1", "First Record", "2002 Home Label"),
+        _rel_row("p2", "Second Record", "2005 Home Label"),
+        *[_rel_row(f"l{i}", f"Later {i}", f"2020 New Label {i}") for i in range(5)],
+    ]
+    s._releases.record_check("500", rows)
+    _run(s)
+    assert s._releases.apart_ids("500") == {f"l{i}" for i in range(5)}
+    groups = [
+        {"rgid": "g" + r["id"], "title": r["title"], "date": "2020", "rtype": "album", "release_id": r["id"]}
+        for r in rows
+    ]
+    s._releases.record_mb("500", "mbid", groups)
+    s._rel_anchor_stamp = None
+    _run(s)
+    assert not s._releases.is_shared("500") and s._releases.apart_ids("500") == set()
+
+
 def test_a_clean_follow_has_nothing_set_apart(s):
     s._library_index = SimpleNamespace(
         cache=_Cache(titles={"band": {"albums": ["First Record", "Second Record"], "tracks": []}})
