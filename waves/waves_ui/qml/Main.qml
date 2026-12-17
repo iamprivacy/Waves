@@ -3297,6 +3297,14 @@ ApplicationWindow {
         loadLib(libraryCategory === "history" ? "home" : libraryCategory)
     }
 
+    // One category of My Tidal, from any page.
+    function openLibraryAt(cat) {
+        saveSearchView()
+        navPush(); markNav("library"); navOrigin = "library"
+        libraryOpen = true; releasesOpen = false; settingsOpen = false; artistOpen = false
+        loadLib(cat)
+    }
+
     // ---- Releases ---------------------------------------------------------
     // New releases from the artists you follow, in one continuous scroll:
     // today, this week, this month, then one section per earlier month.
@@ -3949,7 +3957,10 @@ ApplicationWindow {
         width: Math.min(320, Math.ceil(fullTipTm.advanceWidth) + 1 + 20)
         padding: 10; topPadding: 7; bottomPadding: 7
         modal: false; focus: false
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        // Not CloseOnEscape: Qt holds back every window Shortcut while a
+        // popup that has it is open, so Space went dead wherever the pointer
+        // rested on a cut-short title. Leaving the text closes the bubble.
+        closePolicy: Popup.CloseOnPressOutside
         background: Rectangle { radius: 8; color: root.surface2; border.color: root.outline }
         contentItem: Text {
             objectName: "fullTipText"
@@ -5907,6 +5918,13 @@ ApplicationWindow {
         libCatHasMore[cat] = false
         waves.loadLibrary(cat)
     }
+    // Settings, as it was left. Pressed again while it shows, nothing moves,
+    // so nothing is recorded either.
+    function openSettings() {
+        if (settingsOpen) return
+        navPush(); markNav("settings")
+        settingsOpen = true; artistOpen = false; libraryOpen = false; releasesOpen = false
+    }
     // Deep-link to the download-folder setting (from the folder gate/nudge), the
     // same instant jump the update notice uses, no scroll animation.
     function openDownloadSetting() {
@@ -7525,6 +7543,97 @@ ApplicationWindow {
         sequence: "Space"; enabled: root.videoNow !== null && !root.videoLoading && !root.videoError && !root.noteUp
         onActivated: root.vPlayer.playbackState === MediaPlayer.PlayingState ? root.vPlayer.pause() : root.vPlayer.play()
     }
+
+    // ---- Keyboard shortcuts --------------------------------------------
+    // The Spotify desktop app's bindings, for what Waves has too ("Ctrl" is
+    // Cmd on a Mac, "Alt" is Option). The list for users is in README.md.
+    // Qt offers a key to the focused text field first, so Space, Shift+arrows
+    // and the rest still edit text there.
+
+    // A prompt over the whole window: no key may change the page or start
+    // sound behind it. A new one joins this list (a test reads it); the
+    // developer note has noteUp.
+    readonly property bool promptUp: loginPanel.visible || termsGate.visible || ffmpegGate.visible
+        || updateOptInGate.visible || flacNoticeGate.visible
+        || folderGate.visible || folderNudge.visible || folderUnreachableGate.visible
+        || ffmpegBlockGate.visible || libraryClaimGate.visible || catDlGate.visible
+        || historyClearGate.visible || settingsResetGate.visible || flacFixGate.visible
+        || factoryResetGate.visible || followDialog.visible || importDialog.visible
+        || closeGate.visible || exitGate.visible
+    // bootContentShown: the interface takes no input before its reveal, the
+    // same rule as bootShield.
+    readonly property bool keysLive: bootContentShown > 0 && !promptUp
+    // The keys that change the page also wait for a video to close.
+    readonly property bool navKeysLive: keysLive && videoNow === null && peekNow === null
+    // Option+Shift types letters on a Mac (Polish S acute, for one), so there
+    // the Alt+Shift keys belong to a focused text field.
+    readonly property bool pageKeysLive: navKeysLive
+        && !(Qt.platform.os === "osx" && (activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit))
+
+    // Move whatever is playing by ms, a video before the preview.
+    function seekBy(ms) {
+        if (videoNow !== null) {
+            if (vPlayer.seekable && vPlayer.duration > 0)
+                vPlayer.position = Math.max(0, Math.min(vPlayer.duration, vPlayer.position + ms))
+            return
+        }
+        if (previewScrubbing || previewDuration <= 0) return
+        seekPreview((previewPosition + ms) / previewDuration)
+    }
+    // The search field, ready to type. Unlike the tab's second click, a
+    // press with the field already on screen keeps the results.
+    function focusSearch() {
+        if (!searchTier.shown) { openSearch(); return }
+        searchField.forceActiveFocus()
+        searchField.selectAll()
+    }
+
+    // A video's own Space is above. A focused sort box opens on Space.
+    Shortcut {
+        sequence: "Space"; autoRepeat: false
+        enabled: root.keysLive && root.videoNow === null && root.previewKind !== ""
+                 && !(root.activeFocusItem instanceof ComboBox) && !root.noteUp
+        onActivated: root.nowToggle()
+    }
+    Shortcut { sequence: "Shift+Left"; enabled: root.keysLive && (root.videoNow !== null || root.previewKind !== "") && !root.noteUp; onActivated: root.seekBy(-5000) }
+    Shortcut { sequence: "Shift+Right"; enabled: root.keysLive && (root.videoNow !== null || root.previewKind !== "") && !root.noteUp; onActivated: root.seekBy(5000) }
+    Shortcut { sequences: ["Ctrl+K", Qt.platform.os === "osx" ? "Ctrl+Shift+L" : "Ctrl+L"]; enabled: root.navKeysLive && !root.noteUp; onActivated: root.focusSearch() }
+    Shortcut { sequence: "Ctrl+,"; enabled: root.navKeysLive && !root.noteUp; onActivated: root.openSettings() }
+    // On a Mac that key never gets here: Qt's app menu holds a hidden, disabled
+    // "Settings…" item that swallows it. A native item by that name takes its
+    // place (Qt moves it into the app menu by its text, and this menu, left
+    // empty, never shows). Cocoa only: anywhere else the bar would be drawn
+    // inside the window.
+    Component {
+        id: macMenuBar
+        MenuBar {
+            Menu {
+                title: "Waves"
+                MenuItem {
+                    action: Action {
+                        text: "Settings…"; shortcut: "Ctrl+,"
+                        enabled: root.navKeysLive && !root.noteUp
+                        onTriggered: root.openSettings()
+                    }
+                }
+            }
+        }
+    }
+    menuBar: Qt.platform.pluginName === "cocoa" ? macMenuBar.createObject(root) : null
+    // Not StandardKey.Back: on Windows that is Backspace as well.
+    Shortcut { sequence: Qt.platform.os === "osx" ? "Ctrl+[" : "Alt+Left"; enabled: root.navKeysLive && !root.noteUp; onActivated: root.navBack() }
+    Shortcut { sequence: Qt.platform.os === "osx" ? "Ctrl+]" : "Alt+Right"; enabled: root.navKeysLive && !root.noteUp; onActivated: root.navForward() }
+    Shortcut { sequence: "Alt+Shift+H"; enabled: root.pageKeysLive && !root.noteUp; onActivated: root.openBrowse() }
+    Shortcut { sequence: "Alt+Shift+N"; enabled: root.pageKeysLive && !root.noteUp; onActivated: root.openReleases() }
+    Shortcut { sequence: "Alt+Shift+Q"; enabled: root.pageKeysLive && !root.noteUp; onActivated: queueDrawer.open() }
+    Shortcut { sequence: "Alt+Shift+J"; enabled: root.pageKeysLive && root.previewKind !== "" && !root.noteUp; onActivated: root.nowOpenAlbum() }
+    // My Tidal and its categories, while its tab is on show.
+    Shortcut { sequence: "Alt+Shift+0"; enabled: root.pageKeysLive && root.navMyTidal && !root.noteUp; onActivated: root.openLibrary() }
+    Shortcut { sequence: "Alt+Shift+S"; enabled: root.pageKeysLive && root.navMyTidal && !root.noteUp; onActivated: root.openLibraryAt("tracks") }
+    Shortcut { sequence: "Alt+Shift+1"; enabled: root.pageKeysLive && root.navMyTidal && !root.noteUp; onActivated: root.openLibraryAt("playlists") }
+    Shortcut { sequence: "Alt+Shift+3"; enabled: root.pageKeysLive && root.navMyTidal && !root.noteUp; onActivated: root.openLibraryAt("artists") }
+    Shortcut { sequence: "Alt+Shift+4"; enabled: root.pageKeysLive && root.navMyTidal && !root.noteUp; onActivated: root.openLibraryAt("albums") }
+
     Rectangle {
         anchors.fill: parent
         z: 999
@@ -20375,7 +20484,7 @@ ApplicationWindow {
                 NavTab {
                     label: "Settings"
                     active: root.settingsOpen
-                    onClicked: { root.navPush(); root.markNav("settings"); root.settingsOpen = true; root.artistOpen = false; root.libraryOpen = false; root.releasesOpen = false }
+                    onClicked: root.openSettings()
                 }
                 // Lit on Download history and on a page opened from one of its rows.
                 QueueButton { active: root.navOrigin === "history" && !root.settingsOpen; onClicked: queueDrawer.open() }
