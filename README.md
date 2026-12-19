@@ -174,6 +174,24 @@ A rail down the side groups every setting into short sections under Music, Files
 - **Built-in updates, opt-in.** Waves can check for a newer version (off by default; once a day or on every launch) and install it from a small in-app notice (fetch, verify, restart). The check only ever notifies you, and it never sends any of your data. Installed with Homebrew, the update runs `brew upgrade` for you instead.
 - **Bug reports that keep your privacy.** The optional diagnostic log scrubs identity information the moment each line is written, so an exported report is safe to post publicly. See [Diagnostics](#diagnostics).
 
+### ⌨️ Keyboard shortcuts
+
+The bindings follow the Spotify desktop app, for everything Waves has too.
+
+| Action                                       | macOS                           | Windows / Linux              |
+| -------------------------------------------- | ------------------------------- | ---------------------------- |
+| Play / pause                                 | `Space`                         | `Space`                      |
+| Seek back / forward 5 seconds                | `Shift+←` / `Shift+→`           | `Shift+←` / `Shift+→`        |
+| Search                                       | `Cmd+K` or `Cmd+Shift+L`        | `Ctrl+K` or `Ctrl+L`         |
+| Back / Forward                               | `Cmd+[` / `Cmd+]`               | `Alt+←` / `Alt+→`            |
+| Settings                                     | `Cmd+,`                         | `Ctrl+,`                     |
+| Browse                                       | `Option+Shift+H`                | `Alt+Shift+H`                |
+| Releases                                     | `Option+Shift+N`                | `Alt+Shift+N`                |
+| Download queue                               | `Option+Shift+Q`                | `Alt+Shift+Q`                |
+| Album of the playing track                   | `Option+Shift+J`                | `Alt+Shift+J`                |
+| My Tidal                                     | `Option+Shift+0`                | `Alt+Shift+0`                |
+| My Tidal: tracks, playlists, artists, albums | `Option+Shift+S`, `1`, `3`, `4` | `Alt+Shift+S`, `1`, `3`, `4` |
+
 ### ✨ The little things
 
 - Pages and cover art you've already seen render instantly from a local cache and refresh quietly in the background. Back and Forward land on a finished page with the scroll position and expanded albums intact, tabs reopen where you left them, and a breadcrumb trail jumps back to any step.
