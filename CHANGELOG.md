@@ -22,6 +22,12 @@ A bullet that closes a reported issue names it in full and links to it:
 package managers), where a bare number is neither a link nor obviously an
 issue. A test enforces it.
 
+## Unreleased
+
+### ✨ Added
+
+- ⌨️ Keyboard shortcuts for playback, search and every page, with the same keys as the Spotify desktop app: Space plays and pauses, Shift+Left and Shift+Right seek, Cmd+K (Ctrl+K on Windows and Linux) searches. The README lists them all.
+
 ## 🗂️ v0.2.13 (2026-11-30)
 
 ### 🔧 Changed
